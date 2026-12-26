@@ -1,0 +1,24 @@
+# Elozetes feltetel: build_driver.bat mar lefutott. Eredmeny: release\ mappa es WingManFF-setup.zip
+$ErrorActionPreference = 'Stop'
+$rel = Join-Path $PSScriptRoot 'release'
+if (Test-Path $rel) { Remove-Item $rel -Recurse -Force }
+New-Item -ItemType Directory "$rel\driver", "$rel\usb" | Out-Null
+
+$inf = Get-ChildItem "$PSScriptRoot\driver\x64\Release" -Recurse -Filter wmffvhid.inf |
+    Where-Object { Test-Path (Join-Path $_.DirectoryName 'wmffvhid.cat') } | Select-Object -First 1
+if (-not $inf) { throw 'Nincs leforditott driver. Futtasd elobb a build_driver.bat fajlt.' }
+foreach ($f in 'wmffvhid.inf', 'wmffvhid.cat', 'wmffvhid.dll') { Copy-Item (Join-Path $inf.DirectoryName $f) "$rel\driver" }
+
+Copy-Item "$PSScriptRoot\driver\wingman_usb.inf" "$rel\usb"
+$inf2cat = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter Inf2Cat.exe | Select-Object -Last 1
+if (-not $inf2cat) { throw 'Inf2Cat.exe nem talalhato (WDK).' }
+& $inf2cat.FullName "/driver:$rel\usb" /os:10_X64
+if ($LASTEXITCODE) { throw 'Inf2Cat hiba' }
+
+$csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+& $csc /nologo /codepage:65001 /target:winexe /platform:x64 "/out:$rel\WheelLab.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\WheelLab.cs"
+if ($LASTEXITCODE) { throw 'WheelLab forditasi hiba' }
+
+Copy-Item "$PSScriptRoot\setup\*", "$PSScriptRoot\ffb_registry.ps1" $rel
+Compress-Archive "$rel\*" "$PSScriptRoot\WingManFF-setup.zip" -Force
+Write-Host "Kesz: $PSScriptRoot\WingManFF-setup.zip"

@@ -1,0 +1,14 @@
+*.exe
+*.zip
+*.log
+*.obj
+release/
+driver/x64/
+*.cer
+*.pfx
+*.pvk
+wheellab_log*.txt
+ditest.txt
+wingman_install.txt
+winusb_info.txt
+wingman_oem_*.reg

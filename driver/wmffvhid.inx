@@ -1,0 +1,71 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=HIDClass
+ClassGuid={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider=%Provider%
+CatalogFile=wmffvhid.cat
+DriverVer=
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir=13
+
+[SourceDisksNames]
+1=%Disk%
+
+[SourceDisksFiles]
+wmffvhid.dll=1
+
+[Manufacturer]
+%Provider%=Models,NT$ARCH$.10.0...18362
+
+[Models.NT$ARCH$.10.0...18362]
+%DeviceName%=Dev,root\wmffvhid
+
+[Dev.NT]
+CopyFiles=Files
+
+[Files]
+wmffvhid.dll
+
+; Onallo telepites: nem hivatkozik az MsHidUmdf.inf / WUDFRD.inf fajlokra,
+; mert egyes rendszereken ezek hianyoznak. A .sys fajlok es szolgaltatasok
+; a Windows reszei.
+[Dev.NT.hw]
+AddReg=Dev.HwReg
+
+[Dev.HwReg]
+HKR,,"LowerFilters",0x00010008,"WUDFRd"
+
+[Dev.NT.Services]
+AddService=mshidumdf,0x000001fa,MsHidUmdf_Service
+AddService=WUDFRd,0x000001f8,WUDFRd_Service
+
+[MsHidUmdf_Service]
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\mshidumdf.sys
+
+[WUDFRd_Service]
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+
+[Dev.NT.Wdf]
+UmdfService=wmffvhid,UmdfInstall
+UmdfServiceOrder=wmffvhid
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction=Copy
+UmdfFsContextUsePolicy=CanUseFsContext2
+
+[UmdfInstall]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%13%\wmffvhid.dll
+
+[Strings]
+Provider="John"
+Disk="WingMan FF"
+DeviceName="WingMan Formula Force virtualis vezerlo"
