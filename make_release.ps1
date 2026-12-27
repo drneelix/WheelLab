@@ -16,7 +16,9 @@ if (-not $inf2cat) { throw 'Inf2Cat.exe nem talalhato (WDK).' }
 if ($LASTEXITCODE) { throw 'Inf2Cat hiba' }
 
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $csc /nologo /codepage:65001 /target:winexe /platform:x64 "/out:$rel\WheelLab.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\WheelLab.cs"
+$res = @("/resource:$PSScriptRoot\assets\wheellab.ico,wheellab.ico", "/resource:$PSScriptRoot\assets\wheellab-off.ico,wheellab-off.ico")
+$res += Get-ChildItem "$PSScriptRoot\lang\*.lang" | ForEach-Object { "/resource:$($_.FullName),lang.$($_.Name)" }
+& $csc /nologo /codepage:65001 /target:winexe /platform:x64 "/out:$rel\WheelLab.exe" "/win32icon:$PSScriptRoot\assets\wheellab.ico" "/win32manifest:$PSScriptRoot\assets\app.manifest" $res /r:System.Windows.Forms.dll /r:System.Drawing.dll "$PSScriptRoot\src\*.cs"
 if ($LASTEXITCODE) { throw 'WheelLab forditasi hiba' }
 
 Copy-Item "$PSScriptRoot\setup\*", "$PSScriptRoot\ffb_registry.ps1" $rel

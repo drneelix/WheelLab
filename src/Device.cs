@@ -1,0 +1,515 @@
+// WheelLab - Logitech WingMan Formula Force (046D:C291): eszkozkezeles, WinUSB + I-Force protokoll, FFB
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+static class Native
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IfData { public int cbSize; public Guid Class; public int Flags; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PipeInfo { public int Type; public byte Id; public ushort MaxPacket; public byte Interval; }
+
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr e, IntPtr w, int flags);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    public static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr dev, ref Guid g, int i, ref IfData d);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref IfData d, IntPtr detail, int size, out int req, IntPtr info);
+    [DllImport("setupapi.dll")]
+    public static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("winusb.dll", SetLastError = true)]
+    public static extern bool WinUsb_Initialize(SafeFileHandle f, out IntPtr h);
+    [DllImport("winusb.dll", SetLastError = true)]
+    public static extern bool WinUsb_Free(IntPtr h);
+    [DllImport("winusb.dll", SetLastError = true)]
+    public static extern bool WinUsb_QueryPipe(IntPtr h, byte alt, byte index, out PipeInfo info);
+    [DllImport("winusb.dll", SetLastError = true)]
+    public static extern bool WinUsb_SetPipePolicy(IntPtr h, byte pipe, int policy, int len, ref int value);
+    [DllImport("winusb.dll", SetLastError = true)]
+    public static extern bool WinUsb_ReadPipe(IntPtr h, byte pipe, byte[] buf, int len, out int done, IntPtr ov);
+    [DllImport("winusb.dll", SetLastError = true)]
+    public static extern bool WinUsb_WritePipe(IntPtr h, byte pipe, byte[] buf, int len, out int done, IntPtr ov);
+}
+
+sealed class Wheel : IDisposable
+{
+    SafeFileHandle file; IntPtr usb; byte pipeIn, pipeOut; int inSize;
+    Thread reader; volatile bool running;
+    public event Action<byte[]> Packet;
+    public event Action<string> Error;
+    public event Action<byte[]> Sent;
+    public volatile bool Lost;
+    public string Path;
+
+    static IEnumerable<string> Paths()
+    {
+        var guids = new List<Guid>();
+        using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB\VID_046D&PID_C291"))
+            if (k != null)
+                foreach (var inst in k.GetSubKeyNames())
+                    using (var p = k.OpenSubKey(inst + @"\Device Parameters"))
+                    {
+                        if (p == null) continue;
+                        object v = p.GetValue("DeviceInterfaceGUIDs") ?? p.GetValue("DeviceInterfaceGUID");
+                        var list = v as string[] ?? (v is string ? new[] { (string)v } : new string[0]);
+                        foreach (var s in list) { Guid g; if (Guid.TryParse(s, out g)) guids.Add(g); }
+                    }
+        guids.Add(new Guid("A5DCBF10-6530-11D2-901F-00C04FB951ED")); // altalanos USB eszkoz interfesz
+
+        foreach (var guid in guids)
+        {
+            Guid g = guid;
+            IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+            if (set == new IntPtr(-1)) continue;
+            try
+            {
+                var d = new Native.IfData(); d.cbSize = Marshal.SizeOf(typeof(Native.IfData));
+                for (int i = 0; Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref d); i++)
+                {
+                    int req;
+                    Native.SetupDiGetDeviceInterfaceDetail(set, ref d, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                    IntPtr mem = Marshal.AllocHGlobal(req);
+                    string path = null;
+                    Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
+                    if (Native.SetupDiGetDeviceInterfaceDetail(set, ref d, mem, req, out req, IntPtr.Zero))
+                        path = Marshal.PtrToStringUni(new IntPtr(mem.ToInt64() + 4));
+                    Marshal.FreeHGlobal(mem);
+                    if (path != null && path.ToLowerInvariant().Contains("vid_046d&pid_c291")) yield return path;
+                }
+            }
+            finally { Native.SetupDiDestroyDeviceInfoList(set); }
+        }
+    }
+
+    public static Wheel Open()
+    {
+        string last = L.T("err.wheel.missing");
+        foreach (var path in Paths())
+        {
+            var w = new Wheel(); w.Path = path;
+            w.file = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+            if (w.file.IsInvalid) { last = "CreateFile: " + new Win32Exception().Message; continue; }
+            if (!Native.WinUsb_Initialize(w.file, out w.usb)) { last = "WinUsb_Initialize: " + new Win32Exception().Message; w.file.Dispose(); continue; }
+            Native.PipeInfo p;
+            for (byte i = 0; Native.WinUsb_QueryPipe(w.usb, 0, i, out p); i++)
+            {
+                if (p.Type != 3) continue; // interrupt
+                if ((p.Id & 0x80) != 0) { w.pipeIn = p.Id; w.inSize = p.MaxPacket; } else w.pipeOut = p.Id;
+            }
+            if (w.pipeIn == 0 || w.pipeOut == 0) { last = L.T("err.endpoint"); w.Dispose(); continue; }
+            int timeout = 500;
+            Native.WinUsb_SetPipePolicy(w.usb, w.pipeOut, 3, 4, ref timeout);
+            return w;
+        }
+        throw new IOException(last);
+    }
+
+    public void Start()
+    {
+        running = true;
+        reader = new Thread(ReadLoop); reader.IsBackground = true; reader.Start();
+    }
+
+    void ReadLoop()
+    {
+        var buf = new byte[Math.Max(inSize, 16)];
+        int timeout = 200;
+        Native.WinUsb_SetPipePolicy(usb, pipeIn, 3, 4, ref timeout);
+        while (running)
+        {
+            int n;
+            if (Native.WinUsb_ReadPipe(usb, pipeIn, buf, buf.Length, out n, IntPtr.Zero))
+            {
+                if (n > 0 && Packet != null) { var c = new byte[n]; Array.Copy(buf, c, n); Packet(c); }
+            }
+            else
+            {
+                int e = Marshal.GetLastWin32Error();
+                if (e == 121) continue; // idotullepes: nincs valtozas
+                if (running && Error != null) Error(L.F("err.read", new Win32Exception(e).Message));
+                if (running) Lost = true;
+                break;
+            }
+        }
+    }
+
+    public void Send(params byte[] data)
+    {
+        int n;
+        if (Sent != null) Sent(data);
+        lock (this)
+            if (!Native.WinUsb_WritePipe(usb, pipeOut, data, data.Length, out n, IntPtr.Zero) && Error != null)
+                Error(L.F("err.write", new Win32Exception().Message));
+        Thread.Sleep(5);
+    }
+    public void SendNow(params byte[] data)
+    {
+        int n;
+        if (Sent != null) Sent(data);
+        lock (this)
+            if (!Native.WinUsb_WritePipe(usb, pipeOut, data, data.Length, out n, IntPtr.Zero) && Error != null)
+                Error(L.F("err.write", new Win32Exception().Message));
+    }
+    public void Level(int level) { SendNow(0x03, 0x00, 0x00, (byte)(sbyte)level); }
+    // 0xFFFF ms: a leghosszabb idotartam; a motor 30 masodpercenkent ujrainditja
+    public void StartConstant() { Effect(0, 0x00, 0x20, 0xFFFF, 0x0000, 0xFFFF); }
+    public void Replay(byte ch) { SendNow(0x41, ch, 0x01, 0x01); }
+    public void Stop(byte ch) { Send(0x41, ch, 0x00, 0x00); }
+    // ch 2 = rugo (0x40), ch 3 = csillapitas (0x41)
+    public void Condition(byte ch, int kp, int kn, int center, int dead, int sp, int sn)
+    {
+        SendNow(0x05, (byte)(ch * 0x10), 0x00, (byte)(sbyte)kp, (byte)(sbyte)kn, Lo(center), Hi(center), Lo(dead), Hi(dead), (byte)sp, (byte)sn);
+    }
+    public void StartCondition(byte ch) { Effect(ch, (byte)(ch == 2 ? 0x40 : 0x41), 0x40, 0xFFFF, ch * 0x10, 0xFFFF); }
+
+    // --- I-Force parancsok ---
+    static byte Lo(int v) { return (byte)(v & 0xFF); }
+    static byte Hi(int v) { return (byte)((v >> 8) & 0xFF); }
+    public void StopAll() { Send(0x42, 0x01); Send(0x42, 0x04); }
+    public void Gain(int percent) { Send(0x43, (byte)(percent * 0x80 / 100)); }
+    public void AutoCenter(bool on, int percent)
+    {
+        Send(0x40, 0x03, (byte)percent);
+        Send(0x40, 0x04, (byte)(on ? 1 : 0));
+    }
+    void Effect(byte ch, byte wave, byte axes, int ms, int addr1, int addr2)
+    {
+        Send(0x01, ch, wave, axes, Lo(ms), Hi(ms), 0x5A, 0, 0, Lo(addr1), Hi(addr1), Lo(addr2), Hi(addr2), 0, 0);
+        Send(0x41, ch, 0x01, 0x01);
+    }
+    public void Constant(int level, int ms)
+    {
+        Send(0x03, 0x00, 0x00, (byte)(sbyte)level);
+        Effect(0, 0x00, 0x20, ms, 0x0000, 0xFFFF);
+    }
+    public void Sine(int magnitude, int periodMs, int ms)
+    {
+        Send(0x04, 0x10, 0x00, (byte)magnitude, 0, 0, Lo(periodMs), Hi(periodMs));
+        Effect(1, 0x22, 0x20, ms, 0x0010, 0xFFFF);
+    }
+    public void Spring(int k, int ms)
+    {
+        Send(0x05, 0x20, 0x00, (byte)k, (byte)k, 0, 0, 0, 0, 100, 100);
+        Effect(2, 0x40, 0x40, ms, 0x0020, 0xFFFF);
+    }
+
+    public void Dispose()
+    {
+        running = false;
+        if (reader != null) reader.Join(1000);
+        if (usb != IntPtr.Zero) { Native.WinUsb_Free(usb); usb = IntPtr.Zero; }
+        if (file != null) file.Dispose();
+    }
+}
+
+// Kapcsolat a virtualis HID eszkoz gyartoi csatornajaval (Col02)
+sealed class Feeder
+{
+    [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_GetAttributes(SafeFileHandle h, ref Attr a);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_SetFeature(SafeFileHandle h, byte[] buf, int len);
+    [DllImport("hid.dll")] static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr data);
+    [DllImport("hid.dll")] static extern bool HidD_FreePreparsedData(IntPtr data);
+    [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, byte[] caps);
+    [DllImport("hid.dll")] static extern bool HidD_SetNumInputBuffers(SafeFileHandle h, int n);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(SafeFileHandle h, byte[] buf, int len, out int done, IntPtr ov);
+    [StructLayout(LayoutKind.Sequential)] struct Attr { public int Size; public ushort Vid, Pid, Ver; }
+    SafeFileHandle dev, readDev;   // kulon iro es olvaso kezelo
+
+    // kalibracio a naplokbol
+    const int XMin = -1976, XMax = 2044, GasDown = 67;
+
+    static bool IsVendor(SafeFileHandle h)
+    {
+        IntPtr pd;
+        if (!HidD_GetPreparsedData(h, out pd)) return false;
+        var caps = new byte[64];
+        HidP_GetCaps(pd, caps);
+        HidD_FreePreparsedData(pd);
+        return BitConverter.ToUInt16(caps, 2) == 0xFF00; // UsagePage
+    }
+
+    public static Feeder Open()
+    {
+        Guid g; HidD_GetHidGuid(out g);
+        IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+        if (set == new IntPtr(-1)) return null;
+        try
+        {
+            var d = new Native.IfData(); d.cbSize = Marshal.SizeOf(typeof(Native.IfData));
+            for (int i = 0; Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref d); i++)
+            {
+                int req;
+                Native.SetupDiGetDeviceInterfaceDetail(set, ref d, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                IntPtr mem = Marshal.AllocHGlobal(req);
+                string path = null;
+                Marshal.WriteInt32(mem, IntPtr.Size == 8 ? 8 : 6);
+                if (Native.SetupDiGetDeviceInterfaceDetail(set, ref d, mem, req, out req, IntPtr.Zero))
+                    path = Marshal.PtrToStringUni(new IntPtr(mem.ToInt64() + 4));
+                Marshal.FreeHGlobal(mem);
+                if (path == null) continue;
+                var h = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                var a = new Attr(); a.Size = 12;
+                if (!h.IsInvalid && HidD_GetAttributes(h, ref a) && a.Vid == 0x046D && a.Pid == 0xC291 && IsVendor(h))
+                {
+                    var f = new Feeder(); f.dev = h;
+                    f.readDev = Native.CreateFile(path, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    return f;
+                }
+                h.Dispose();
+            }
+        }
+        finally { Native.SetupDiDestroyDeviceInfoList(set); }
+        return null;
+    }
+
+    public volatile bool Lost;
+    public void Dispose() { dev.Dispose(); readDev.Dispose(); }
+
+    public void StartReading(Action<byte[]> packet)
+    {
+        if (readDev.IsInvalid) return;
+        HidD_SetNumInputBuffers(readDev, 512);
+        var t = new Thread(() =>
+        {
+            var buf = new byte[20];
+            int n;
+            while (ReadFile(readDev, buf, buf.Length, out n, IntPtr.Zero))
+            {
+                if (n < 2 || buf[0] != 0x21) continue;
+                var p = new byte[Math.Min((int)buf[1], 18)];
+                Array.Copy(buf, 2, p, 0, p.Length);
+                if (p.Length > 0) packet(p);
+            }
+            Lost = true;
+        });
+        t.IsBackground = true; t.Start();
+    }
+
+    static int Clamp(int v, int max) { return v < 0 ? 0 : v > max ? max : v; }
+
+    // Map[fizikai bit] = virtualis gomb sorszama (0..5)
+    public volatile int[] Map = { 5, 4, 2, 3, 1, 0 };
+
+    int Buttons(int bits)
+    {
+        var m = Map; int r = 0;
+        for (int i = 0; i < 6; i++) if ((bits & (1 << i)) != 0) r |= 1 << m[i];
+        return r;
+    }
+
+    public void Push(byte[] p)
+    {
+        if (p.Length < 7 || p[0] != 0x03) return;
+        int raw = (short)(p[1] | (p[2] << 8));
+        int x = Clamp((raw - XMin) * 4095 / (XMax - XMin), 4095);
+        int gas = Clamp((p[3] - GasDown) * 255 / (255 - GasDown), 255);
+        HidD_SetFeature(dev, new byte[] { 0x20, (byte)x, (byte)(x >> 8), p[4], (byte)gas, (byte)Buttons(p[6]), 0 }, 7);
+    }
+}
+
+// HID PID csomagok -> I-Force parancsok.
+// Az allando, rampa es periodikus effekteket a program keveri egyetlen erove;
+// a rugo es a csillapitas a kormany sajat effektje.
+sealed class FfbEngine
+{
+    class Fx
+    {
+        public int Type, Duration, Gain = 255, DirEnable, Dir;
+        public int Magnitude, Offset, Phase, Period, RampStart, RampEnd;
+        public int Attack, Fade, AttackTime, FadeTime;
+        public int Cp, Kp, Kn, Sp = 10000, Sn = 10000, Dead;
+        public bool Playing; public int Loops = 1; public long Start;
+    }
+    readonly Fx[] fx = new Fx[256];
+    readonly Stopwatch clock = Stopwatch.StartNew();
+    int deviceGain = 255; bool enabled = true, paused;
+    bool constOn; int lastLevel;
+    long replayed;
+    readonly bool[] condOn = new bool[4]; readonly string[] condLast = new string[4];
+    public volatile bool Invert;
+    // effektcsoportok erossege szazalekban
+    public volatile int ConstantPct = 100, PeriodicPct = 100, SpringPct = 100, DamperPct = 100;
+    public volatile int Packets, Active, Output;
+
+    public FfbEngine() { for (int i = 0; i < fx.Length; i++) fx[i] = new Fx(); }
+
+    static int S16(byte[] p, int i) { return i + 1 < p.Length ? (short)(p[i] | (p[i + 1] << 8)) : 0; }
+    static int U16(byte[] p, int i) { return S16(p, i) & 0xFFFF; }
+
+    public void Packet(byte[] p)
+    {
+        if (p.Length < 2) return;
+        lock (fx)
+        {
+            Packets++;
+            var e = fx[p[1]];
+            switch (p[0])
+            {
+                case 0x01: if (p.Length >= 13) { e.Type = p[2]; e.Duration = U16(p, 3); e.Gain = p[9]; e.DirEnable = p[11] & 2; e.Dir = p[12]; } break;
+                case 0x02: if (p.Length >= 14) { e.Attack = U16(p, 2); e.Fade = U16(p, 4); e.AttackTime = U16(p, 6); e.FadeTime = U16(p, 10); } break;
+                case 0x03: if (p.Length >= 15 && (p[2] & 0x0F) == 0) { e.Cp = S16(p, 3); e.Kp = S16(p, 5); e.Kn = S16(p, 7); e.Sp = U16(p, 9); e.Sn = U16(p, 11); e.Dead = U16(p, 13); } break;
+                case 0x04: if (p.Length >= 12) { e.Magnitude = U16(p, 2); e.Offset = S16(p, 4); e.Phase = U16(p, 6); e.Period = U16(p, 8); } break;
+                case 0x05:
+                    if (p.Length == 3) fx[p[2]] = new Fx { Type = p[1] };       // uj effekt (driver)
+                    else e.Magnitude = S16(p, 2);                               // allando ero
+                    break;
+                case 0x06: if (p.Length >= 6) { e.RampStart = S16(p, 2); e.RampEnd = S16(p, 4); } break;
+                case 0x0A:
+                    if (p.Length < 4) break;
+                    if (p[2] == 3) { e.Playing = false; break; }
+                    if (p[2] == 2) foreach (var o in fx) o.Playing = false;
+                    e.Playing = true; e.Loops = p[3]; e.Start = clock.ElapsedMilliseconds;
+                    break;
+                case 0x0B:
+                    if (p[1] == 0xFF) Clear(); else fx[p[1]] = new Fx();
+                    break;
+                case 0x0C:
+                    if (p[1] == 1) enabled = true;
+                    else if (p[1] == 2) enabled = false;
+                    else if (p[1] == 3) foreach (var o in fx) o.Playing = false;
+                    else if (p[1] == 4) { Clear(); enabled = true; paused = false; }
+                    else if (p[1] == 5) paused = true;
+                    else if (p[1] == 6) paused = false;
+                    break;
+                case 0x0D: deviceGain = p[1]; break;
+            }
+        }
+    }
+
+    void Clear() { for (int i = 0; i < fx.Length; i++) fx[i] = new Fx(); deviceGain = 255; }
+    public void Reset() { lock (fx) { Clear(); enabled = true; paused = false; } }
+    // MINDEN ERO LE utan a hardver ujraindithato legyen
+    public void Forget() { lock (fx) { constOn = false; lastLevel = 0; for (int i = 0; i < 4; i++) { condOn[i] = false; condLast[i] = null; } } }
+
+    static double Envelope(Fx e, double level, double t, double total)
+    {
+        double a = Math.Abs(level), v = a;
+        if (e.AttackTime > 0 && t < e.AttackTime) v = e.Attack + (a - e.Attack) * t / e.AttackTime;
+        else if (e.FadeTime > 0 && total > 0 && t > total - e.FadeTime) v = e.Fade + (a - e.Fade) * Math.Max(0, total - t) / e.FadeTime;
+        return level < 0 ? -v : v;
+    }
+
+    public void Tick(Wheel w)
+    {
+        double force = 0; int active = 0; bool mixed = false;
+        var k = new double[4, 2]; var sat = new int[4, 2]; var center = new int[4]; var dead = new int[4]; var has = new bool[4];
+        lock (fx)
+        {
+            long now = clock.ElapsedMilliseconds;
+            foreach (var e in fx)
+            {
+                if (!e.Playing) continue;
+                bool infinite = e.Duration == 0 || e.Duration >= 0x7FFF;
+                double total = infinite || e.Loops == 255 ? 0 : (double)e.Duration * Math.Max(1, e.Loops);
+                double t = now - e.Start;
+                if (total > 0 && t >= total) { e.Playing = false; continue; }
+                active++;
+                double gain = e.Gain / 255.0 * deviceGain / 255.0;
+                if (e.Type >= 8 && e.Type <= 11)
+                {
+                    int ch = e.Type == 8 ? 2 : 3;
+                    double scale = gain * (e.Type >= 10 ? 0.5 : 1.0) * (ch == 2 ? SpringPct : DamperPct) / 100.0;
+                    k[ch, 0] += e.Kp * scale; k[ch, 1] += e.Kn * scale;
+                    sat[ch, 0] = Math.Max(sat[ch, 0], e.Sp == 0 ? 10000 : e.Sp);
+                    sat[ch, 1] = Math.Max(sat[ch, 1], e.Sn == 0 ? 10000 : e.Sn);
+                    if (!has[ch]) { center[ch] = e.Cp; dead[ch] = e.Dead; has[ch] = true; }
+                    continue;
+                }
+                mixed = true;
+                double local = infinite ? t : t % e.Duration;
+                double v = 0;
+                if (e.Type == 1) v = Envelope(e, e.Magnitude, t, total);
+                else if (e.Type == 2)
+                    v = Envelope(e, e.RampStart + (e.RampEnd - e.RampStart) * (infinite ? 0 : local / e.Duration), t, total);
+                else if (e.Type >= 3 && e.Type <= 7)
+                {
+                    double ph = local / Math.Max(1, e.Period) + e.Phase / 36000.0;
+                    ph -= Math.Floor(ph);
+                    double wave = e.Type == 3 ? (ph < 0.5 ? 1 : -1)
+                                : e.Type == 4 ? Math.Sin(ph * 2 * Math.PI)
+                                : e.Type == 5 ? 1 - 4 * Math.Abs(ph - 0.5)
+                                : e.Type == 6 ? 2 * ph - 1
+                                : 1 - 2 * ph;
+                    v = e.Offset + Envelope(e, e.Magnitude, t, total) * wave;
+                }
+                double dir = 1;
+                if (e.DirEnable != 0)
+                {
+                    double s = Math.Sin(e.Dir * 2 * Math.PI / 255.0);
+                    if (Math.Abs(s) > 0.05) dir = s;    // egy tengelynel a 0/180 fokot elore iranynak vesszuk
+                }
+                force += v * gain * dir * (e.Type <= 2 ? ConstantPct : PeriodicPct) / 100.0;
+            }
+            if (!enabled || paused) { force = 0; has[2] = has[3] = false; mixed = false; }
+        }
+        Active = active;
+
+        int level = (int)Math.Round(Math.Max(-10000, Math.Min(10000, force)) * 127 / 10000);
+        if (Invert) level = -level;
+        Output = level;
+        if (mixed)
+        {
+            if (!constOn) { w.Level(level); w.StartConstant(); constOn = true; lastLevel = level; }
+            else if (level != lastLevel) { w.Level(level); lastLevel = level; }
+        }
+        else if (constOn) { w.Level(0); w.Stop(0); constOn = false; lastLevel = 0; }
+
+        Refresh(w);
+        for (int ch = 2; ch <= 3; ch++)
+        {
+            if (!has[ch]) { if (condOn[ch]) { w.Stop((byte)ch); condOn[ch] = false; condLast[ch] = null; } continue; }
+            int kp = Limit(k[ch, 0] / 100, -100, 100), kn = Limit(k[ch, 1] / 100, -100, 100);
+            int c = Limit(center[ch] / 20.0, -500, 500), db = Limit(dead[ch] / 10.0, 0, 1000);
+            int sp = Limit(sat[ch, 0] / 100.0, 0, 100), sn = Limit(sat[ch, 1] / 100.0, 0, 100);
+            string key = kp + " " + kn + " " + c + " " + db + " " + sp + " " + sn;
+            if (key != condLast[ch]) { w.Condition((byte)ch, kp, kn, c, db, sp, sn); condLast[ch] = key; }
+            if (!condOn[ch]) { w.StartCondition((byte)ch); condOn[ch] = true; }
+        }
+    }
+
+    void Refresh(Wheel w)
+    {
+        long now = clock.ElapsedMilliseconds;
+        if (now - replayed < 30000) return;
+        replayed = now;
+        if (constOn) w.Replay(0);
+        for (int ch = 2; ch <= 3; ch++) if (condOn[ch]) w.Replay((byte)ch);
+    }
+
+    static int Limit(double v, int min, int max) { return (int)Math.Round(Math.Max(min, Math.Min(max, v))); }
+
+    // Jatek nelkuli proba: ugyanazokat a csomagokat adja, mint egy jatek
+    public void SelfTest()
+    {
+        var t = new Thread(() =>
+        {
+            Action<byte, byte, int> setup = (id, type, dur) =>
+            {
+                Packet(new byte[] { 5, type, id });
+                Packet(new byte[] { 1, id, type, (byte)dur, (byte)(dur >> 8), 0, 0, 0, 0, 255, 0, 1, 0, 0 });
+            };
+            Action<byte> play = id => Packet(new byte[] { 0x0A, id, 1, 1 });
+            setup(40, 1, 1000);
+            Packet(new byte[] { 5, 40, 0xA0, 0x0F }); play(40); Thread.Sleep(1500);   // +4000
+            Packet(new byte[] { 5, 40, 0x60, 0xF0 }); play(40); Thread.Sleep(1500);   // -4000
+            setup(39, 4, 1500);
+            Packet(new byte[] { 4, 39, 0xA0, 0x0F, 0, 0, 0, 0, 80, 0, 0, 0 }); play(39); Thread.Sleep(2000);
+            setup(38, 8, 4000);   // rugo: kp = kn = 6000
+            Packet(new byte[] { 3, 38, 0, 0, 0, 0x70, 0x17, 0x70, 0x17, 0x10, 0x27, 0x10, 0x27, 0, 0 }); play(38);
+        });
+        t.IsBackground = true; t.Start();
+    }
+}

@@ -2,6 +2,8 @@
 
 [English](README.en.md)
 
+![WheelLab](assets/logo.png)
+
 Saját driver és vezérlőprogram a Logitech WingMan Formula Force (a GP előtti, eredetileg
 game portos, USB átalakítóval használt változat, `046D:C291`) kormányhoz, force feedbackkel.
 
@@ -14,11 +16,25 @@ rendszert még nem próbáltunk.
     kormány <-USB (WinUSB)-> WheelLab.exe <-vendor HID-> wmffvhid (UMDF2) <-> játék (DirectInput)
 
 - `driver/` - virtuális HID játékvezérlő HID PID force feedbackkel, és a WinUSB leíró.
-- `WheelLab.cs` - olvassa a kormányt, a játék effektjeit I-Force parancsokra fordítja.
+- `src/` - a vezérlőprogram: olvassa a kormányt, a játék effektjeit I-Force parancsokra fordítja.
+- `lang/` - nyelvi fájlok.
+- `assets/` - saját ikon és logó (`make_logo.py` állítja elő).
 - `setup/` - telepítő és eltávolító.
 - `docs/protocol.md` - a protokollról összegyűjtött tudás.
 
-## Fordítás
+## A program
+Effektenkénti erősség, gombbeállítás, motorpróbák, tálca és automatikus indítás, világos és
+sötét téma, magyar és angol felület, beépített súgó (F1).
+
+## Fordítás más nyelvre
+Másold le a `lang/en.lang` fájlt a nyelv kódjával (pl. `de.lang`), fordítsd le az `=` utáni
+szövegeket (a `{0}`, `{1}` jelölők maradjanak), és tedd a `%APPDATA%\WheelLab\lang` mappába.
+Újraindítás után a nyelv választható a Beállítások lapon. A hiányzó sorok angolul jelennek
+meg. Ha a fájl a repó `lang/` mappájába kerül, fordításkor bekerül az exe-be.
+
+## Fordítás forrásból
+Csak a program: `build.bat` (a Windowsba épített .NET fordítót használja).
+
 Kell: Visual Studio (C++), Windows SDK és WDK.
 
 1. „x64 Native Tools” parancssorból: `build_driver.bat`
