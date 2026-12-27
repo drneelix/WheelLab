@@ -7,6 +7,15 @@
 Saját driver és vezérlőprogram a Logitech WingMan Formula Force kormányhoz, force
 feedbackkel, a gyári Windows XP-s szoftver helyett.
 
+## Képernyőképek
+| Kormány | Erők |
+|---|---|
+| ![Kormány lap](docs/screenshots/wheel-hu.jpg) | ![Erők lap](docs/screenshots/forces-hu.jpg) |
+| **Beállítások** | **Napló** |
+| ![Beállítások lap](docs/screenshots/settings-hu.jpg) | ![Napló lap](docs/screenshots/log-hu.jpg) |
+| **Súgó** | |
+| ![Súgó](docs/screenshots/help-hu.jpg) | |
+
 ## Támogatott eszköz
 A **GP előtti**, eredetileg game portos WingMan Formula Force, a hozzá való USB
 kiegészítő kábellel (`046D:C291`), saját tápegységgel. A WingMan Formula GP, a Formula
@@ -108,6 +117,9 @@ A program egyetlen szövegfájl lefordításával bármilyen nyelvre átültethe
 **Kiadás készítése:** GitHubon az Actions → release → **Run workflow** gombbal (a címke
 megadásával), vagy egy `v*` címke feltöltésével. A `.github/workflows/release.yml` lefordítja
 a drivert és a programot, majd közzéteszi a telepítőcsomagot.
+
+## AI ügynököknek
+A kód módosításához, javításához: [AGENTS.md](AGENTS.md) (angolul).
 
 ## Licenc
 MIT (`LICENSE`), kivéve `driver/reportdesc.h` (LGPL-3.0). Részletek: `THIRD_PARTY.md`.

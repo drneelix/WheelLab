@@ -7,6 +7,11 @@
 An independent driver and control program, with force feedback, for the Logitech WingMan
 Formula Force, replacing the original Windows XP software.
 
+## Screenshots
+| Settings | Help |
+|---|---|
+| ![Settings page](docs/screenshots/settings-en.jpg) | ![Help page](docs/screenshots/help-en.jpg) |
+
 ## Supported device
 The **pre-GP** WingMan Formula Force, originally a game port wheel, used over its USB
 add-on cable (`046D:C291`) with its own power supply. The WingMan Formula GP, the Formula
@@ -109,6 +114,9 @@ rebuilding. Step by step: [translation guide](docs/translating.md).
 **Making a release:** on GitHub use Actions → release → **Run workflow** (enter the tag), or
 push a `v*` tag. `.github/workflows/release.yml` builds the driver and the program and
 publishes the installer package.
+
+## For AI agents
+How to change and fix the code: [AGENTS.md](AGENTS.md).
 
 ## License
 MIT (`LICENSE`), except `driver/reportdesc.h` (LGPL-3.0). See `THIRD_PARTY.md`.
