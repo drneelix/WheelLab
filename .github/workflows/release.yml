@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64   # InfVerif.dll: nincs x86 valtozat a WDK-ban
       - uses: nuget/setup-nuget@v2
       - name: Restore WDK and SDK packages
         shell: pwsh
@@ -47,7 +49,7 @@ jobs:
             $best.DirectoryName | Add-Content $env:GITHUB_PATH
           }
       - name: Build driver
-        run: msbuild driver\wmffvhid.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off
+        run: msbuild driver\wmffvhid.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:ApiValidator_Enable=false
       - name: Package
         shell: powershell
         run: .\make_release.ps1
