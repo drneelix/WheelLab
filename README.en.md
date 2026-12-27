@@ -106,8 +106,9 @@ rebuilding. Step by step: [translation guide](docs/translating.md).
 1. From an "x64 Native Tools" prompt: `build_driver.bat`
 2. `make_release.bat` → `WingManFF-setup.zip`
 
-Releases are also built by GitHub Actions: pushing a `v*` tag starts
-`.github/workflows/release.yml`.
+**Making a release:** on GitHub use Actions → release → **Run workflow** (enter the tag), or
+push a `v*` tag. `.github/workflows/release.yml` builds the driver and the program and
+publishes the installer package.
 
 ## License
 MIT (`LICENSE`), except `driver/reportdesc.h` (LGPL-3.0). See `THIRD_PARTY.md`.

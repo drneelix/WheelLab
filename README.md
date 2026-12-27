@@ -105,8 +105,9 @@ A program egyetlen szövegfájl lefordításával bármilyen nyelvre átültethe
 1. „x64 Native Tools” parancssorból: `build_driver.bat`
 2. `make_release.bat` → `WingManFF-setup.zip`
 
-A kiadásokat a GitHub Actions is elkészíti: egy `v*` címke feltöltése elindítja a
-`.github/workflows/release.yml` folyamatot.
+**Kiadás készítése:** GitHubon az Actions → release → **Run workflow** gombbal (a címke
+megadásával), vagy egy `v*` címke feltöltésével. A `.github/workflows/release.yml` lefordítja
+a drivert és a programot, majd közzéteszi a telepítőcsomagot.
 
 ## Licenc
 MIT (`LICENSE`), kivéve `driver/reportdesc.h` (LGPL-3.0). Részletek: `THIRD_PARTY.md`.
