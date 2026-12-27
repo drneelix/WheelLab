@@ -88,6 +88,7 @@ Get-Process WheelLab -ErrorAction SilentlyContinue | Stop-Process -PassThru | Wa
 $dst = "$env:ProgramFiles\WingMan FF"
 New-Item -ItemType Directory $dst -Force | Out-Null
 Copy-Item "$PSScriptRoot\WheelLab.exe" $dst -Force
+Unblock-File "$dst\WheelLab.exe"
 $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('CommonPrograms'))\WingMan WheelLab.lnk")
 $lnk.TargetPath = "$dst\WheelLab.exe"
 $lnk.Save()

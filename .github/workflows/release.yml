@@ -1,0 +1,47 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  WDK: '10.0.28000.3231'
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: nuget/setup-nuget@v2
+      - name: Restore WDK and SDK packages
+        shell: pwsh
+        run: |
+          foreach ($id in 'Microsoft.Windows.SDK.CPP', 'Microsoft.Windows.SDK.CPP.x64', 'Microsoft.Windows.WDK.x64') {
+            nuget install $id -Version $env:WDK -OutputDirectory packages -DependencyVersion Ignore -NonInteractive
+            if ($LASTEXITCODE) { throw "nuget: $id" }
+          }
+          $p = '$(MSBuildThisFileDirectory)..\packages'
+          $v = $env:WDK
+          @"
+          <Project>
+            <Import Project="$p\Microsoft.Windows.SDK.CPP.x64.$v\build\native\Microsoft.Windows.SDK.cpp.x64.props" />
+            <Import Project="$p\Microsoft.Windows.SDK.CPP.$v\build\native\Microsoft.Windows.SDK.cpp.props" />
+            <Import Project="$p\Microsoft.Windows.WDK.x64.$v\build\native\Microsoft.Windows.WDK.x64.props" />
+          </Project>
+          "@ | Set-Content driver\Directory.Build.props
+      - name: Build driver
+        run: msbuild driver\wmffvhid.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off
+      - name: Package
+        shell: powershell
+        run: .\make_release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WingManFF-setup
+          path: WingManFF-setup.zip
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME WingManFF-setup.zip --prerelease --title "WheelLab $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md

@@ -12,3 +12,5 @@ ditest.txt
 wingman_install.txt
 winusb_info.txt
 wingman_oem_*.reg
+packages/
+driver/Directory.Build.props

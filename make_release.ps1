@@ -10,7 +10,8 @@ if (-not $inf) { throw 'Nincs leforditott driver. Futtasd elobb a build_driver.b
 foreach ($f in 'wmffvhid.inf', 'wmffvhid.cat', 'wmffvhid.dll') { Copy-Item (Join-Path $inf.DirectoryName $f) "$rel\driver" }
 
 Copy-Item "$PSScriptRoot\driver\wingman_usb.inf" "$rel\usb"
-$inf2cat = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter Inf2Cat.exe | Select-Object -Last 1
+# WDK NuGet csomag (GitHub Actions) vagy telepitett WDK
+$inf2cat = Get-ChildItem "$PSScriptRoot\packages", "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter Inf2Cat.exe -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $inf2cat) { throw 'Inf2Cat.exe nem talalhato (WDK).' }
 & $inf2cat.FullName "/driver:$rel\usb" /os:10_X64
 if ($LASTEXITCODE) { throw 'Inf2Cat hiba' }
@@ -22,5 +23,7 @@ $res += Get-ChildItem "$PSScriptRoot\lang\*.lang" | ForEach-Object { "/resource:
 if ($LASTEXITCODE) { throw 'WheelLab forditasi hiba' }
 
 Copy-Item "$PSScriptRoot\setup\*", "$PSScriptRoot\ffb_registry.ps1" $rel
+Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\THIRD_PARTY.md", "$PSScriptRoot\README.md", "$PSScriptRoot\README.en.md" $rel
+Copy-Item "$PSScriptRoot\LICENSES" $rel -Recurse
 Compress-Archive "$rel\*" "$PSScriptRoot\WingManFF-setup.zip" -Force
 Write-Host "Kesz: $PSScriptRoot\WingManFF-setup.zip"

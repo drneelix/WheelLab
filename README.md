@@ -4,48 +4,112 @@
 
 ![WheelLab](assets/logo.png)
 
-Saját driver és vezérlőprogram a Logitech WingMan Formula Force (a GP előtti, eredetileg
-game portos, USB átalakítóval használt változat, `046D:C291`) kormányhoz, force feedbackkel.
+Saját driver és vezérlőprogram a Logitech WingMan Formula Force kormányhoz, force
+feedbackkel, a gyári Windows XP-s szoftver helyett.
 
-**Állapot: fejlesztés alatt.** Windows 10 (19045) alatt a kormány és a force feedback
-működik a WRC 10 és a Dakar Desert Rally játékokban, a telepítő a fejlesztői gépen lefutott.
-Újraindítás után is működik. Windows 11-et és frissen telepített
-rendszert még nem próbáltunk.
+## Támogatott eszköz
+A **GP előtti**, eredetileg game portos WingMan Formula Force, a hozzá való USB
+kiegészítő kábellel (`046D:C291`), saját tápegységgel. A WingMan Formula GP, a Formula
+Force GP és más kormányok **nem** támogatottak.
+
+## Állapot
+| Mi | Eredmény |
+|---|---|
+| Windows 10 22H2 (19045), fejlesztői gép | kormány, pedálok, gombok, force feedback működik, újraindítás után is |
+| WRC 10, Dakar Desert Rally | force feedback működik |
+| Windows 11 | még nem próbáltuk |
+| Frissen telepített Windows | még nem próbáltuk |
+
+## Telepítés
+Kell: 64 bites Windows 10 vagy 11, rendszergazdai jog.
+
+1. Töltsd le a `WingManFF-setup.zip` fájlt a [Releases](../../releases) oldalról.
+2. Letöltés után: jobb kattintás a zipen → Tulajdonságok → **Tiltás feloldása** → OK.
+3. Csomagold ki egy mappába.
+4. Csatlakoztasd a kormányt (táp és USB).
+5. Indítsd el a `Setup.cmd` fájlt, és engedélyezd a rendszergazdai kérést.
+6. Ha a telepítő kéri, indítsd újra a gépet.
+7. Indítsd el a Start menüből: **WingMan WheelLab**.
+
+A telepítő naplója az Asztalra kerül (`wingman_install.txt`).
+
+**Frissítés:** futtasd az új kiadás `Setup.cmd` fájlját. A beállítások megmaradnak.
+
+**Eltávolítás:** `Uninstall.cmd`. A beállítások a `%APPDATA%\WheelLab` mappában maradnak.
+
+### Biztonsági tudnivaló
+A driver nincs Microsoft által aláírva. A telepítő a gépen **új tanúsítványt** készít,
+felveszi a megbízható gyökér és közzétevő tárba, aláírja vele a drivert, majd törli a
+privát kulcsot. Ez módosítja a gép megbízhatósági beállításait. Az eltávolító a
+tanúsítványt is törli. Saját felelősségre használd.
+
+## Első beállítás
+1. A **Kormány** lapon mozgasd a kormányt és a pedálokat: a sávoknak követniük kell.
+2. Nyomd meg a gombokat: a megfelelő mező kigyullad. Ha nem jó a kiosztás, használd a
+   **Gombok beállítása** funkciót.
+3. Fogd lazán a kormányt, és indítsd el a **Teljes motortesztet**.
+4. A **Beállítások** lapon bekapcsolhatod az indítást a Windowszal.
+5. A játékban kapcsold be a force feedbacket, és rendeld hozzá a tengelyeket.
+
+| Jelölés | Gomb | Alapértelmezett szerep | Sorszám a játékban |
+|---|---|---|---|
+| JA | jobb alsó | elfogadás | 1 |
+| BA | bal alsó | újra útra (respawn) | 2 |
+| BF | bal felső | nézetváltás | 3 |
+| JF | jobb felső | kézifék | 4 |
+| JFU | kormány alatti jobb | váltás fel | 5 |
+| BFU | kormány alatti bal | váltás le | 6 |
+
+A szerepeket a játék beállításaiban kell hozzárendelni a sorszámokhoz.
+
+## A program
+- Teljes erő és központosító rugó, valamint külön erősség az állandó erőre, rezgésre,
+  rugóra és csillapításra (0-150%).
+- Gombbeállítás, motorpróbák, élő tengely- és gombkijelzés.
+- Tálca, automatikus indítás, automatikus újracsatlakozás.
+- Világos és sötét téma, magyar és angol felület, beépített súgó (F1).
+
+A force feedback csak futó WheelLab mellett működik.
+
+## Hibaelhárítás
+| Jelenség | Teendő |
+|---|---|
+| „Nincs kormány” | Ellenőrizd a tápot és az USB-kábelt, majd futtasd újra a `Setup.cmd` fájlt csatlakoztatott kormánnyal. |
+| „Hiányzik a játékdriver” | A telepítés nem fejeződött be; nézd meg a `wingman_install.txt` naplót. |
+| Nincs erő a játékban | Fusson a WheelLab, legyen bekapcsolva a force feedback a játékban, és indítsd újra a játékot. |
+| Rossz irányba húz | Erők lap → „Játékerő irányának megfordítása”. |
+| Beragadt erő | Esc vagy „Minden erő le”. |
+
+Hiba bejelentésekor csatold a `wheellab_log.txt` fájlt (Napló lap → Napló mentése).
 
 ## Felépítés
     kormány <-USB (WinUSB)-> WheelLab.exe <-vendor HID-> wmffvhid (UMDF2) <-> játék (DirectInput)
 
-- `driver/` - virtuális HID játékvezérlő HID PID force feedbackkel, és a WinUSB leíró.
-- `src/` - a vezérlőprogram: olvassa a kormányt, a játék effektjeit I-Force parancsokra fordítja.
-- `lang/` - nyelvi fájlok.
-- `assets/` - saját ikon és logó (`make_logo.py` állítja elő).
-- `setup/` - telepítő és eltávolító.
-- `docs/protocol.md` - a protokollról összegyűjtött tudás.
-
-## A program
-Effektenkénti erősség, gombbeállítás, motorpróbák, tálca és automatikus indítás, világos és
-sötét téma, magyar és angol felület, beépített súgó (F1).
+| Mappa | Tartalom |
+|---|---|
+| `driver/` | virtuális HID játékvezérlő HID PID force feedbackkel, és a WinUSB leíró |
+| `src/` | a vezérlőprogram |
+| `lang/` | nyelvi fájlok |
+| `assets/` | saját ikon és logó |
+| `setup/` | telepítő és eltávolító |
+| `docs/` | [protokoll](docs/protocol.md), [fordítási útmutató](docs/translating.hu.md) |
 
 ## Fordítás más nyelvre
-Másold le a `lang/en.lang` fájlt a nyelv kódjával (pl. `de.lang`), fordítsd le az `=` utáni
-szövegeket (a `{0}`, `{1}` jelölők maradjanak), és tedd a `%APPDATA%\WheelLab\lang` mappába.
-Újraindítás után a nyelv választható a Beállítások lapon. A hiányzó sorok angolul jelennek
-meg. Ha a fájl a repó `lang/` mappájába kerül, fordításkor bekerül az exe-be.
+A program egyetlen szövegfájl lefordításával bármilyen nyelvre átültethető, programozás
+és újrafordítás nélkül. Lépésről lépésre: [fordítási útmutató](docs/translating.hu.md).
 
-## Fordítás forrásból
-Csak a program: `build.bat` (a Windowsba épített .NET fordítót használja).
+## Építés forrásból
+**Csak a program:** `build.bat` (a Windowsba épített .NET fordítót használja).
 
-Kell: Visual Studio (C++), Windows SDK és WDK.
-
+**Teljes telepítőcsomag:** Visual Studio (C++), Windows SDK és WDK kell.
 1. „x64 Native Tools” parancssorból: `build_driver.bat`
-2. `make_release.bat` -> `WingManFF-setup.zip`
+2. `make_release.bat` → `WingManFF-setup.zip`
 
-## Telepítés
-A csomagot kicsomagolva: `Setup.cmd` (rendszergazdai jogot kér). Eltávolítás: `Uninstall.cmd`.
-
-**Biztonság:** a driver nincs Microsoft által aláírva. A telepítő a gépen új tanúsítványt
-készít, felveszi a megbízható gyökér és közzétevő tárba, aláírja vele a drivert, majd törli
-a privát kulcsot. Ez a gép megbízhatósági beállításait módosítja; saját felelősségre használd.
+A kiadásokat a GitHub Actions is elkészíti: egy `v*` címke feltöltése elindítja a
+`.github/workflows/release.yml` folyamatot.
 
 ## Licenc
 MIT (`LICENSE`), kivéve `driver/reportdesc.h` (LGPL-3.0). Részletek: `THIRD_PARTY.md`.
+
+A Logitech és a WingMan a tulajdonosaik védjegyei. A projekt független, a Logitech nem
+támogatja, és eredeti Logitech szoftvert nem tartalmaz.
