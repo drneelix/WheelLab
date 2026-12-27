@@ -26,6 +26,7 @@ Force GP és más kormányok **nem** támogatottak.
 |---|---|
 | Windows 10 22H2 (19045), fejlesztői gép | kormány, pedálok, gombok, force feedback működik, újraindítás után is |
 | WRC 10, Dakar Desert Rally | force feedback működik |
+| A Releases oldalról letöltött telepítő (v0.7.0) | működik |
 | Windows 11 | még nem próbáltuk |
 | Frissen telepített Windows | még nem próbáltuk |
 

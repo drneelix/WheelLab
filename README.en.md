@@ -22,6 +22,7 @@ Force GP and other wheels are **not** supported.
 |---|---|
 | Windows 10 22H2 (19045), development machine | wheel, pedals, buttons and force feedback work, also after a reboot |
 | WRC 10, Dakar Desert Rally | force feedback works |
+| Installer downloaded from Releases (v0.7.0) | works |
 | Windows 11 | not tested yet |
 | Fresh Windows installation | not tested yet |
 
