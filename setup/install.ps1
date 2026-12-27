@@ -84,6 +84,7 @@ Write-Host '4/5 Force feedback bejegyzesek...'
 & "$PSScriptRoot\ffb_registry.ps1"
 
 Write-Host '5/5 WheelLab program...'
+Get-Process WheelLab -ErrorAction SilentlyContinue | Stop-Process -PassThru | Wait-Process -Timeout 10
 $dst = "$env:ProgramFiles\WingMan FF"
 New-Item -ItemType Directory $dst -Force | Out-Null
 Copy-Item "$PSScriptRoot\WheelLab.exe" $dst -Force

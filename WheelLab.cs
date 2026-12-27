@@ -50,6 +50,7 @@ sealed class Wheel : IDisposable
     public event Action<byte[]> Packet;
     public event Action<string> Error;
     public event Action<byte[]> Sent;
+    public volatile bool Lost;
     public string Path;
 
     static IEnumerable<string> Paths()
@@ -138,6 +139,7 @@ sealed class Wheel : IDisposable
                 int e = Marshal.GetLastWin32Error();
                 if (e == 121) continue; // idotullepes: nincs valtozas
                 if (running && Error != null) Error("Olvasasi hiba: " + new Win32Exception(e).Message);
+                if (running) Lost = true;
                 break;
             }
         }
@@ -273,6 +275,9 @@ sealed class Feeder
         return null;
     }
 
+    public volatile bool Lost;
+    public void Dispose() { dev.Dispose(); readDev.Dispose(); }
+
     public void StartReading(Action<byte[]> packet)
     {
         if (readDev.IsInvalid) return;
@@ -288,6 +293,7 @@ sealed class Feeder
                 Array.Copy(buf, 2, p, 0, p.Length);
                 if (p.Length > 0) packet(p);
             }
+            Lost = true;
         });
         t.IsBackground = true; t.Start();
     }
@@ -334,6 +340,8 @@ sealed class FfbEngine
     long replayed;
     readonly bool[] condOn = new bool[4]; readonly string[] condLast = new string[4];
     public volatile bool Invert;
+    // effektcsoportok erossege szazalekban
+    public volatile int ConstantPct = 100, PeriodicPct = 100, SpringPct = 100, DamperPct = 100;
     public volatile int Packets, Active, Output;
 
     public FfbEngine() { for (int i = 0; i < fx.Length; i++) fx[i] = new Fx(); }
@@ -413,7 +421,7 @@ sealed class FfbEngine
                 if (e.Type >= 8 && e.Type <= 11)
                 {
                     int ch = e.Type == 8 ? 2 : 3;
-                    double scale = gain * (e.Type >= 10 ? 0.5 : 1.0);
+                    double scale = gain * (e.Type >= 10 ? 0.5 : 1.0) * (ch == 2 ? SpringPct : DamperPct) / 100.0;
                     k[ch, 0] += e.Kp * scale; k[ch, 1] += e.Kn * scale;
                     sat[ch, 0] = Math.Max(sat[ch, 0], e.Sp == 0 ? 10000 : e.Sp);
                     sat[ch, 1] = Math.Max(sat[ch, 1], e.Sn == 0 ? 10000 : e.Sn);
@@ -443,7 +451,7 @@ sealed class FfbEngine
                     double s = Math.Sin(e.Dir * 2 * Math.PI / 255.0);
                     if (Math.Abs(s) > 0.05) dir = s;    // egy tengelynel a 0/180 fokot elore iranynak vesszuk
                 }
-                force += v * gain * dir;
+                force += v * gain * dir * (e.Type <= 2 ? ConstantPct : PeriodicPct) / 100.0;
             }
             if (!enabled || paused) { force = 0; has[2] = has[3] = false; mixed = false; }
         }
@@ -522,7 +530,13 @@ sealed class MainForm : Form
     Label axes = new Label(), buttons = new Label(), raw = new Label();
     ProgressBar barX = new ProgressBar(), barGas = new ProgressBar(), barBrake = new ProgressBar();
     TrackBar gain = new TrackBar(), strength = new TrackBar();
-    CheckBox center = new CheckBox();
+    CheckBox center = new CheckBox(), autostart = new CheckBox(), toTray = new CheckBox();
+    TrackBar sConstant = new TrackBar(), sPeriodic = new TrackBar(), sSpring = new TrackBar(), sDamper = new TrackBar();
+    readonly NotifyIcon tray = new NotifyIcon();
+    readonly System.Windows.Forms.Timer saveTimer = new System.Windows.Forms.Timer(), linkTimer = new System.Windows.Forms.Timer();
+    bool hidden, started, loaded, quitting, cleaned;
+    PowerModeChangedEventHandler power;
+    string wheelError, feederError;
     TextBox messages = new TextBox();
 
     static readonly string[] Names = { "JA", "BA", "BF", "JF", "JFU", "BFU" };
@@ -535,69 +549,174 @@ sealed class MainForm : Form
     static readonly string SettingsFile = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WheelLab", "settings.ini");
 
-    public MainForm()
+    public MainForm(bool startHidden)
     {
-        Text = "WheelLab 0.5 - WingMan Formula Force";
-        ClientSize = new Size(560, 720); Font = new Font("Segoe UI", 9);
+        hidden = startHidden;
+        Text = "WheelLab 0.6 - WingMan Formula Force";
+        ClientSize = new Size(580, 640); Font = new Font("Segoe UI", 9);
         FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
+
+        var tabs = new TabControl(); Add(this, tabs, 0, 0, 580, 400);
+        var pWheel = Page(tabs, "Kormány"); var pForce = Page(tabs, "Erők"); var pApp = Page(tabs, "Program");
+
+        // --- Kormany lap
         int y = 10;
-        Add(axes, 10, y, 540, 20); y += 24;
-        Row("Kormány", barX, ref y, 4095); Row("Gáz", barGas, ref y, 255); Row("Fék", barBrake, ref y, 255);
-        Add(buttons, 10, y, 540, 20); y += 22;
-        Add(raw, 10, y, 540, 20); y += 30;
+        Add(pWheel, axes, 10, y, 540, 20); y += 24;
+        Row(pWheel, "Kormány", barX, ref y, 4095); Row(pWheel, "Gáz", barGas, ref y, 255); Row(pWheel, "Fék", barBrake, ref y, 255);
+        Add(pWheel, buttons, 10, y, 540, 20); y += 22;
+        Add(pWheel, raw, 10, y, 540, 20); y += 24;
+        Add(pWheel, ffb, 10, y, 540, 20); y += 30;
+        Button(pWheel, "Erő balra/jobbra A (2 mp)", 10, y, delegate { Do(w => w.Constant(40, 2000)); });
+        Button(pWheel, "Erő balra/jobbra B (2 mp)", 190, y, delegate { Do(w => w.Constant(-40, 2000)); });
+        Button(pWheel, "Vibrálás (2 mp)", 370, y, delegate { Do(w => w.Sine(40, 80, 2000)); }); y += 36;
+        Button(pWheel, "Rugó effekt (5 mp)", 10, y, delegate { Do(w => w.Spring(60, 5000)); });
+        Button(pWheel, "FFB motor teszt (10 mp)", 190, y, delegate { if (wheel != null) { Say("FFB motor teszt indul"); engine.SelfTest(); } });
+        Button(pWheel, "Gombok beállítása", 370, y, delegate { StartWizard(); });
 
-        Slider("Teljes erő (%)", gain, ref y, 50);
-        Slider("Központosító rugó (%)", strength, ref y, 30);
-        center.Text = "Központosító rugó bekapcsolva"; Add(center, 10, y, 300, 24); y += 32;
-        gain.ValueChanged += delegate { Do(w => w.Gain(gain.Value)); };
-        strength.ValueChanged += delegate { Do(w => w.AutoCenter(center.Checked, strength.Value)); };
-        center.CheckedChanged += delegate { Do(w => w.AutoCenter(center.Checked, strength.Value)); };
+        // --- Erok lap
+        y = 10;
+        Slider(pForce, "Teljes erő", gain, ref y, 100, 50);
+        Slider(pForce, "Központosító rugó", strength, ref y, 100, 30);
+        center.Text = "Központosító rugó bekapcsolva"; Add(pForce, center, 10, y, 300, 24); y += 34;
+        var head = new Label(); head.Text = "A játék effektjeinek erőssége (100% = ahogy a játék kéri):"; Add(pForce, head, 10, y, 540, 20); y += 24;
+        Slider(pForce, "Állandó erő", sConstant, ref y, 150, 100);
+        Slider(pForce, "Rezgés", sPeriodic, ref y, 150, 100);
+        Slider(pForce, "Rugó", sSpring, ref y, 150, 100);
+        Slider(pForce, "Csillapítás", sDamper, ref y, 150, 100);
+        invert.Text = "Játék erő irányának megfordítása"; Add(pForce, invert, 10, y, 280, 24);
+        Button(pForce, "Alapértékek", 370, y, delegate
+        {
+            gain.Value = 50; strength.Value = 30;
+            sConstant.Value = sPeriodic.Value = sSpring.Value = sDamper.Value = 100;
+        });
 
-        Button("Erő balra/jobbra A (2 mp)", 10, y, delegate { Do(w => w.Constant(40, 2000)); });
-        Button("Erő balra/jobbra B (2 mp)", 195, y, delegate { Do(w => w.Constant(-40, 2000)); });
-        Button("Vibrálás (2 mp)", 380, y, delegate { Do(w => w.Sine(40, 80, 2000)); }); y += 36;
-        Button("Rugó effekt (5 mp)", 10, y, delegate { Do(w => w.Spring(60, 5000)); });
-        Button("MINDEN ERŐ LE (Esc)", 195, y, delegate { StopForces(); });
-        Button("Napló mentése", 380, y, delegate { Save(); }); y += 40;
+        // --- Program lap
+        y = 14;
+        autostart.Text = "Indítás a Windowszal (a tálcán)"; Add(pApp, autostart, 10, y, 540, 24); y += 30;
+        toTray.Text = "A bezárás gomb csak a tálcára teszi a programot"; Add(pApp, toTray, 10, y, 540, 24); y += 30;
+        var info = new Label();
+        info.Text = "Kicsinyítéskor az ablak a tálcára kerül. A force feedback csak futó WheelLab mellett működik.";
+        Add(pApp, info, 10, y, 540, 40); y += 50;
+        Button(pApp, "Kilépés", 10, y, delegate { Quit(); });
 
-        invert.Text = "Játék erő irányának megfordítása"; Add(invert, 10, y, 300, 24);
-        invert.CheckedChanged += delegate { engine.Invert = invert.Checked; };
-        Button("FFB motor teszt (10 mp)", 380, y, delegate { if (wheel != null) { Say("FFB motor teszt indul"); engine.SelfTest(); } }); y += 32;
-        Add(ffb, 10, y, 540, 20); y += 24;
-        Button("Gombok beállítása", 10, y, delegate { StartWizard(); }); y += 36;
-
+        // --- kozos resz
+        Button(this, "MINDEN ERŐ LE (Esc)", 10, 408, delegate { StopForces(); });
+        Button(this, "Napló mentése", 190, 408, delegate { Save(); });
         messages.Multiline = true; messages.ReadOnly = true; messages.ScrollBars = ScrollBars.Vertical;
-        Add(messages, 10, y, 540, 720 - y - 10);
+        Add(this, messages, 10, 446, 560, 184);
+
+        gain.ValueChanged += delegate { Do(w => w.Gain(gain.Value)); Changed(); };
+        strength.ValueChanged += delegate { Do(w => w.AutoCenter(center.Checked, strength.Value)); Changed(); };
+        center.CheckedChanged += delegate { Do(w => w.AutoCenter(center.Checked, strength.Value)); Changed(); };
+        invert.CheckedChanged += delegate { engine.Invert = invert.Checked; Changed(); };
+        sConstant.ValueChanged += delegate { engine.ConstantPct = sConstant.Value; Changed(); };
+        sPeriodic.ValueChanged += delegate { engine.PeriodicPct = sPeriodic.Value; Changed(); };
+        sSpring.ValueChanged += delegate { engine.SpringPct = sSpring.Value; Changed(); };
+        sDamper.ValueChanged += delegate { engine.DamperPct = sDamper.Value; Changed(); };
+        toTray.CheckedChanged += delegate { Changed(); };
+
+        // --- talca
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Megnyitás", null, delegate { ShowWindow(); });
+        menu.Items.Add("Minden erő le", null, delegate { StopForces(); });
+        menu.Items.Add("Kilépés", null, delegate { Quit(); });
+        tray.Icon = SystemIcons.Application; tray.ContextMenuStrip = menu; tray.Visible = true;
+        tray.DoubleClick += delegate { ShowWindow(); };
+        Resize += delegate { if (WindowState == FormWindowState.Minimized) Hide(); };
 
         KeyPreview = true;
         KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) StopForces(); };
         var timer = new System.Windows.Forms.Timer(); timer.Interval = 30;
         timer.Tick += delegate { Refresh2(); }; timer.Start();
+        saveTimer.Interval = 1000;
+        saveTimer.Tick += delegate { saveTimer.Stop(); SaveSettings(); };
+        linkTimer.Interval = 2000;
+        linkTimer.Tick += delegate { CheckLinks(); };
+
         LoadSettings();
-        Shown += delegate { Connect(); };
-        FormClosing += delegate
+        autostart.Checked = AutostartOn();
+        autostart.CheckedChanged += delegate { SetAutostart(autostart.Checked); };
+        loaded = true;
+
+        // alvas utan uj kapcsolat kell
+        power = (s, e) =>
         {
-            SaveSettings();
-            if (wheel == null) return;
-            mixing = false; if (mixer != null) mixer.Join(1000);
-            StopForces(); wheel.Dispose(); wheel = null;
+            if (e.Mode == PowerModes.Resume && IsHandleCreated) BeginInvoke(new Action(DisconnectWheel));
+        };
+        SystemEvents.PowerModeChanged += power;
+
+        FormClosing += (s, e) =>
+        {
+            if (e.CloseReason == CloseReason.UserClosing && toTray.Checked && !quitting) { e.Cancel = true; Hide(); return; }
+            Cleanup();
         };
     }
 
-    void Add(Control c, int x, int y, int w, int h) { c.SetBounds(x, y, w, h); Controls.Add(c); }
-    void Row(string name, ProgressBar bar, ref int y, int max)
+    // a talcan indult, meg sosem lathato ablaknal a FormClosing nem biztos, ezert a Quit is hivja
+    void Cleanup()
     {
-        var l = new Label(); l.Text = name; Add(l, 10, y + 2, 80, 20);
-        bar.Maximum = max; Add(bar, 100, y, 450, 20); y += 26;
+        if (cleaned) return;
+        cleaned = true;
+        SystemEvents.PowerModeChanged -= power;
+        linkTimer.Stop(); SaveSettings(); tray.Visible = false;
+        if (wheel == null) return;
+        mixing = false; if (mixer != null) mixer.Join(1000);
+        engine.Reset(); wheel.AutoCenter(false, 0); wheel.StopAll(); wheel.Dispose(); wheel = null;
     }
-    void Slider(string name, TrackBar t, ref int y, int value)
+
+    // talcan indulaskor az ablak nem jelenik meg, de a program csatlakozik
+    protected override void SetVisibleCore(bool value)
     {
-        var l = new Label(); l.Text = name; Add(l, 10, y + 5, 140, 20);
-        t.Maximum = 100; t.TickFrequency = 10; t.Value = value; Add(t, 160, y, 390, 40); y += 42;
+        if (!started)
+        {
+            started = true;
+            if (!IsHandleCreated) CreateHandle();
+            BeginInvoke(new Action(() => { CheckLinks(); linkTimer.Start(); }));
+            if (hidden) value = false;
+        }
+        base.SetVisibleCore(value);
     }
-    void Button(string text, int x, int y, EventHandler h)
+
+    public void ShowWindow() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+    void Quit() { quitting = true; Cleanup(); Close(); Application.Exit(); }
+    void Changed() { if (!loaded) return; saveTimer.Stop(); saveTimer.Start(); }
+
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    bool AutostartOn()
     {
-        var b = new System.Windows.Forms.Button(); b.Text = text; b.Click += h; Add(b, x, y, 170, 30);
+        using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("WheelLab") != null;
+    }
+    void SetAutostart(bool on)
+    {
+        try
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                if (on) k.SetValue("WheelLab", "\"" + Application.ExecutablePath + "\" --tray");
+                else k.DeleteValue("WheelLab", false);
+        }
+        catch (Exception ex) { Say("Automatikus indítás beállítása nem sikerült: " + ex.Message); }
+    }
+
+    static void Add(Control parent, Control c, int x, int y, int w, int h) { c.SetBounds(x, y, w, h); parent.Controls.Add(c); }
+    static TabPage Page(TabControl t, string name)
+    {
+        var p = new TabPage(name); p.UseVisualStyleBackColor = true; t.TabPages.Add(p); return p;
+    }
+    void Row(Control parent, string name, ProgressBar bar, ref int y, int max)
+    {
+        var l = new Label(); l.Text = name; Add(parent, l, 10, y + 2, 80, 20);
+        bar.Maximum = max; Add(parent, bar, 100, y, 450, 20); y += 26;
+    }
+    void Slider(Control parent, string name, TrackBar t, ref int y, int max, int value)
+    {
+        var l = new Label(); Add(parent, l, 10, y + 5, 165, 20);
+        t.Maximum = max; t.TickFrequency = 10; t.ValueChanged += delegate { l.Text = name + ": " + t.Value + "%"; };
+        t.Value = value; l.Text = name + ": " + value + "%"; t.AutoSize = false;
+        Add(parent, t, 180, y, 370, 32); y += 34;
+    }
+    void Button(Control parent, string text, int x, int y, EventHandler h)
+    {
+        var b = new System.Windows.Forms.Button(); b.Text = text; b.Click += h; Add(parent, b, x, y, 170, 30);
     }
 
     void Say(string s)
@@ -611,36 +730,81 @@ sealed class MainForm : Form
     void Do(Action<Wheel> a) { if (wheel != null) a(wheel); }
     void StopForces() { center.Checked = false; engine.Reset(); Do(w => { w.AutoCenter(false, 0); w.StopAll(); }); engine.Forget(); }
 
-    void Connect()
+    void CheckLinks()
+    {
+        if (feeder != null && feeder.Lost)
+        {
+            feeder.Dispose(); feeder = null; engine.Reset();
+            Say("Virtuális vezérlő kapcsolat megszakadt.");
+        }
+        if (wheel != null && wheel.Lost) DisconnectWheel();
+        if (feeder == null) ConnectFeeder();
+        if (wheel == null) ConnectWheel();
+        string state_ = wheel != null ? "kormány csatlakoztatva" : "nincs kormány";
+        tray.Text = "WheelLab - " + state_;
+    }
+
+    void ConnectFeeder()
     {
         try
         {
-            feeder = Feeder.Open();
-            if (feeder != null) feeder.Map = map;
-            Say(feeder == null ? "Virtualis vezerlo nincs telepitve (a tesztek igy is mukodnek)." : "Virtualis vezerlo csatlakoztatva.");
-            wheel = Wheel.Open();
-            wheel.Error += Say;
-            wheel.Sent += d => { lock (log) if (log.Length < 2000000) log.AppendLine("TX " + BitConverter.ToString(d)); };
-            wheel.Packet += OnPacket;
-            wheel.Start();
-            wheel.StopAll(); wheel.AutoCenter(center.Checked, strength.Value); wheel.Gain(gain.Value);
-            Say("Csatlakozva: " + wheel.Path);
+            var f = Feeder.Open();
+            if (f == null) { SayOnce(ref feederError, "Virtuális vezérlő nincs telepítve (a tesztek így is működnek)."); return; }
+            f.Map = map; f.StartReading(OnFfb); feeder = f; feederError = null;
+            Say("Virtuális vezérlő csatlakoztatva.");
+        }
+        catch (Exception ex) { SayOnce(ref feederError, ex.Message); }
+    }
+
+    void ConnectWheel()
+    {
+        Wheel w = null;
+        try
+        {
+            w = Wheel.Open();
+            w.Error += Say;
+            w.Sent += d => { lock (log) if (log.Length < 2000000) log.AppendLine("TX " + BitConverter.ToString(d)); };
+            w.Packet += OnPacket;
+            w.Start();
+            w.StopAll(); w.AutoCenter(center.Checked, strength.Value); w.Gain(gain.Value);
+            engine.Forget();
+            wheel = w; wheelError = null;
+            Say("Csatlakozva: " + w.Path);
             timeBeginPeriod(1);
             mixing = true;
-            var w0 = wheel;
             mixer = new Thread(() =>
             {
                 while (mixing)
                 {
-                    try { engine.Tick(w0); }
-                    catch (Exception ex) { Say("FFB hiba: " + ex.Message); break; }
+                    try { engine.Tick(w); }
+                    catch (Exception ex) { Say("FFB hiba: " + ex.Message); w.Lost = true; break; }
                     Thread.Sleep(4);
                 }
             });
             mixer.IsBackground = true; mixer.Start();
-            if (feeder != null) feeder.StartReading(OnFfb);
         }
-        catch (Exception ex) { Say(ex.Message); }
+        catch (Exception ex)
+        {
+            if (w != null) w.Dispose();
+            SayOnce(ref wheelError, ex.Message);
+        }
+    }
+
+    void DisconnectWheel()
+    {
+        if (wheel == null) return;
+        mixing = false; if (mixer != null) mixer.Join(1000);
+        wheel.Dispose(); wheel = null;
+        state = status = null; wizard = -1;
+        engine.Forget();
+        Say("Kormány kapcsolat megszakadt, újracsatlakozás...");
+    }
+
+    // ujraprobalkozasnal ugyanazt a hibat csak egyszer irjuk ki
+    void SayOnce(ref string last, string s)
+    {
+        if (s == last) return;
+        last = s; Say(s);
     }
 
     void OnFfb(byte[] p)
@@ -723,6 +887,11 @@ sealed class MainForm : Form
                 if (kv[0] == "spring" && int.TryParse(kv[1], out v)) strength.Value = Math.Max(0, Math.Min(100, v));
                 if (kv[0] == "center") center.Checked = kv[1] == "1";
                 if (kv[0] == "invert") invert.Checked = kv[1] == "1";
+                if (kv[0] == "totray") toTray.Checked = kv[1] == "1";
+                if (kv[0] == "constant" && int.TryParse(kv[1], out v)) sConstant.Value = Math.Max(0, Math.Min(150, v));
+                if (kv[0] == "periodic" && int.TryParse(kv[1], out v)) sPeriodic.Value = Math.Max(0, Math.Min(150, v));
+                if (kv[0] == "springfx" && int.TryParse(kv[1], out v)) sSpring.Value = Math.Max(0, Math.Min(150, v));
+                if (kv[0] == "damper" && int.TryParse(kv[1], out v)) sDamper.Value = Math.Max(0, Math.Min(150, v));
                 if (kv[0] == "buttons")
                 {
                     var m = new int[6]; var parts = kv[1].Split(','); int used = 0;
@@ -743,7 +912,10 @@ sealed class MainForm : Form
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(SettingsFile));
             var lines = new System.Collections.Generic.List<string> {
                 "gain=" + gain.Value, "spring=" + strength.Value,
-                "center=" + (center.Checked ? "1" : "0"), "invert=" + (invert.Checked ? "1" : "0") };
+                "center=" + (center.Checked ? "1" : "0"), "invert=" + (invert.Checked ? "1" : "0"),
+                "totray=" + (toTray.Checked ? "1" : "0"),
+                "constant=" + sConstant.Value, "periodic=" + sPeriodic.Value,
+                "springfx=" + sSpring.Value, "damper=" + sDamper.Value };
             if (mapped) lines.Add("buttons=" + string.Join(",", Array.ConvertAll(map, i => i.ToString())));
             File.WriteAllLines(SettingsFile, lines.ToArray());
         }
@@ -758,9 +930,26 @@ sealed class MainForm : Form
     }
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
-        Application.EnableVisualStyles();
-        Application.Run(new MainForm());
+        // egyszerre csak egy peldany futhat; a masodik elohozza az elsot
+        bool first;
+        using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\WheelLab.Show", out first))
+        {
+            if (!first) { show.Set(); return; }
+            Application.EnableVisualStyles();
+            var form = new MainForm(Array.IndexOf(args, "--tray") >= 0);
+            var t = new Thread(() =>
+            {
+                while (true)
+                {
+                    show.WaitOne();
+                    if (form.IsDisposed) break;
+                    try { form.BeginInvoke(new Action(form.ShowWindow)); } catch (InvalidOperationException) { }
+                }
+            });
+            t.IsBackground = true; t.Start();
+            Application.Run(form);
+        }
     }
 }

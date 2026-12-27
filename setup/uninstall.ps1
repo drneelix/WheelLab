@@ -1,6 +1,7 @@
 # WingMan Formula Force eltavolitasa (rendszergazdakent)
 $ErrorActionPreference = 'Continue'
 Get-Process WheelLab -ErrorAction SilentlyContinue | Stop-Process
+Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name WheelLab -ErrorAction SilentlyContinue
 Get-PnpDevice | Where-Object { $_.HardwareID -contains 'root\wmffvhid' } |
     ForEach-Object { pnputil /remove-device $_.InstanceId }
 Get-WindowsDriver -Online | Where-Object { $_.OriginalFileName -match '\\(wmffvhid|wingman_usb)\.inf$' } |

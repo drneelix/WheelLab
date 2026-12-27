@@ -7,7 +7,7 @@ game portos, USB átalakítóval használt változat, `046D:C291`) kormányhoz, 
 
 **Állapot: fejlesztés alatt.** Windows 10 (19045) alatt a kormány és a force feedback
 működik a WRC 10 és a Dakar Desert Rally játékokban, a telepítő a fejlesztői gépen lefutott.
-Újraindítás utáni működést, Windows 11-et és frissen telepített
+Újraindítás után is működik. Windows 11-et és frissen telepített
 rendszert még nem próbáltunk.
 
 ## Felépítés

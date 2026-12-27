@@ -7,7 +7,7 @@ Own driver and control program, with force feedback, for the Logitech WingMan Fo
 
 **Status: work in progress.** Steering and force feedback work in WRC 10 and Dakar Desert
 Rally on Windows 10 (19045), and the installer ran on the development machine.
-Not yet tested after a reboot, on Windows 11 or on a fresh installation.
+It keeps working after a reboot. Not yet tested on Windows 11 or on a fresh installation.
 The program's user interface and messages are in Hungarian.
 
 ## Architecture
